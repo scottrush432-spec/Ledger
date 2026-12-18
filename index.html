@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<title>Ledger</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3a4d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ledger">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<style>
+:root{--bg:#eef1f3;--card:#fff;--ink:#17222b;--mute:#5d6b76;--line:#d3dae0;--acc:#1f5f7a;--acc2:#e8f1f5;--warn:#a4332b;--ok:#2d6a4f;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#10171c;--card:#182229;--ink:#e6edf1;--mute:#93a3ad;--line:#2b3a44;--acc:#6fb7d3;--acc2:#1c2f39;--warn:#ef8a80;--ok:#7fcf9f;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) 0 calc(64px + env(safe-area-inset-bottom))}
+main{max-width:720px;margin:0 auto;padding:16px}
+h1{font:600 22px/1.2 Georgia,"Times New Roman",serif;margin:4px 0 2px}
+h2{font:600 17px/1.3 Georgia,serif;margin:20px 0 8px}
+.sub{color:var(--mute);font-size:14px;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px 14px;margin:0 0 10px}
+.card.due{border-left:4px solid var(--warn)}
+.card.done{opacity:.55}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sp{flex:1}
+.mute{color:var(--mute);font-size:14px}
+.warn{color:var(--warn);font-weight:600}.ok{color:var(--ok);font-weight:600}
+.big{font:600 34px/1.1 Georgia,serif;font-variant-numeric:tabular-nums}
+label{display:block;font-size:14px;color:var(--mute);margin:10px 0 3px}
+input,textarea,select{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:9px}
+textarea{min-height:64px;resize:vertical}
+button{font:inherit;font-weight:600;border:1px solid var(--acc);background:var(--acc);color:#fff;border-radius:4px;padding:9px 14px;cursor:pointer}
+@media (prefers-color-scheme:dark){button{color:#0b1419}}
+button.ghost{background:transparent;color:var(--acc)}
+button.sm{padding:4px 10px;font-size:14px}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:1px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;border-radius:0;color:var(--mute);padding:14px 2px;font-size:14px}
+nav button[aria-current=true]{color:var(--acc);box-shadow:inset 0 3px 0 var(--acc)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);font-size:15px}
+.hint{background:var(--acc2);border-radius:4px;padding:10px 12px;font-size:14px;margin:10px 0}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav" aria-label="Sections"></nav>
+<script>
+const KEY="ledger_v1",APP_VERSION="1.0.0";
+const today=()=>new Date().toISOString().slice(0,10);
+const def=()=>({decisions:[],people:[],tasks:[],runway:{cash:0,etf:0,haircut:30,spend:0,income:0},v:1});
+let S=load(),tab="today",edit=null,warnedStorage=false;
+function load(){try{const r=localStorage.getItem(KEY);return r?Object.assign(def(),JSON.parse(r)):def()}catch(e){return def()}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){if(!warnedStorage){warnedStorage=true;alert("This browser blocked saving. Use Data > Export often, or open the file in a normal browser tab.")}}}
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const days=d=>Math.floor((new Date(today())-new Date(d))/864e5);
+const money=n=>(n<0?"-":"")+"$"+Math.abs(Math.round(n)).toLocaleString("en-AU");
+const $=id=>document.getElementById(id);
+const TABS=[["today","Today"],["decisions","Decisions"],["runway","Runway"],["people","People"],["data","Data"]];
+
+function nav(){$("nav").innerHTML=TABS.map(([k,l])=>`<button data-t="${k}" ${k===tab?'aria-current="true"':""}>${l}</button>`).join("")}
+$("nav").onclick=e=>{const t=e.target.dataset.t;if(t){tab=t;edit=null;draw()}};
+
+// ---- Runway maths: months of cover under a scenario
+function runwayMonths(r,incomeMult,useEtf){
+  const assets=r.cash+(useEtf?r.etf*(1-r.haircut/100):0);
+  const burn=r.spend-r.income*incomeMult;
+  return burn<=0?Infinity:assets/burn;
+}
+const fm=m=>m===Infinity?"Self-funding":m.toFixed(1)+" months";
+
+function viewToday(){
+  const t=today();
+  const dueD=S.decisions.filter(d=>d.status==="open"&&d.review&&d.review<=t);
+  const trip=S.decisions.filter(d=>d.status==="open"&&d.tripwire);
+  const dueT=S.tasks.filter(x=>!x.done).sort((a,b)=>(a.due||"9")<(b.due||"9")?-1:1);
+  const cold=S.people.filter(p=>!p.last||days(p.last)>=(+p.every||90));
+  const m0=runwayMonths(S.runway,0,false);
+  const hr=new Date().getHours();
+  let h=`<h1>${hr<12?"Good morning":hr<18?"Good afternoon":"Good evening"}</h1><p class="sub">${new Date().toLocaleDateString("en-AU",{weekday:"long",day:"numeric",month:"long",year:"numeric"})}</p>`;
+  h+=`<div class="card"><div class="mute">Runway if income stops (cash only)</div><div class="big">${S.runway.spend?fm(m0):"Set up Runway"}</div></div>`;
+  h+=`<h2>Tasks</h2>`;
+  h+=`<form class="row" id="tf"><input id="tt" placeholder="Add a task" aria-label="Task" style="flex:2;min-width:140px"><input id="td" type="date" aria-label="Due date" style="flex:1;min-width:130px"><button>Add</button></form>`;
+  h+=dueT.length?dueT.map(x=>`<div class="card ${x.due&&x.due<t?"due":""}"><div class="row"><button class="sm ghost" data-a="tdone" data-id="${x.id}">Done</button><span class="sp">${esc(x.text)}</span><span class="mute ${x.due&&x.due<t?"warn":""}">${x.due||""}</span></div></div>`).join(""):`<p class="mute">Nothing open. Add the next thing you need to do.</p>`;
+  h+=`<h2>Decisions to review</h2>`;
+  h+=dueD.length?dueD.map(d=>`<div class="card due"><b>${esc(d.title)}</b><div class="mute">Review was due ${d.review}</div>${d.tripwire?`<div>Tripwire: ${esc(d.tripwire)}</div>`:""}<button class="sm ghost" data-a="dedit" data-id="${d.id}">Open</button></div>`).join(""):`<p class="mute">No reviews due.</p>`;
+  if(trip.length)h+=`<h2>Tripwires to check</h2>`+trip.map(d=>`<div class="card"><b>${esc(d.title)}</b><div>${esc(d.tripwire)}</div></div>`).join("");
+  h+=`<h2>People to contact</h2>`;
+  h+=cold.length?cold.map(p=>`<div class="card"><div class="row"><b class="sp">${esc(p.name)}</b><span class="mute">${p.last?days(p.last)+" days ago":"never logged"}</span><button class="sm ghost" data-a="contacted" data-id="${p.id}">Contacted today</button></div></div>`).join(""):`<p class="mute">Everyone is up to date.</p>`;
+  return h;
+}
+
+function viewDecisions(){
+  if(edit&&edit.k==="d"){const d=edit.o;return `<h1>${d.id?"Edit decision":"New decision"}</h1><p class="sub">Write down why you chose this, so you can tell later whether the reasons still hold.</p>
+  <form id="df"><label>Decision</label><input name="title" required value="${esc(d.title)}">
+  <label>Assumptions (what must be true for this to be right)</label><textarea name="assumptions">${esc(d.assumptions)}</textarea>
+  <label>Alternatives you considered</label><textarea name="alts">${esc(d.alts)}</textarea>
+  <label>Tripwire (what change would make you reopen this)</label><textarea name="tripwire">${esc(d.tripwire)}</textarea>
+  <div class="grid"><div><label>Review by</label><input type="date" name="review" value="${esc(d.review)}"></div>
+  <div><label>Status</label><select name="status">${["open","decided and done","dropped"].map(s=>`<option ${d.status===s?"selected":""}>${s}</option>`).join("")}</select></div></div>
+  <label>What happened (fill in at review)</label><textarea name="outcome">${esc(d.outcome)}</textarea>
+  <div class="row" style="margin-top:14px"><button>Save decision</button><button type="button" class="ghost" data-a="cancel">Cancel</button>${d.id?`<span class="sp"></span><button type="button" class="ghost" data-a="ddel" data-id="${d.id}">Delete</button>`:""}</div></form>`}
+  let h=`<div class="row"><h1 class="sp">Decisions</h1><button data-a="dnew">New decision</button></div><p class="sub">Each one records assumptions, a review date and a tripwire.</p>`;
+  h+=S.decisions.length?S.decisions.map(d=>`<div class="card ${d.status!=="open"?"done":""}"><div class="row"><b class="sp">${esc(d.title)}</b><span class="mute">${esc(d.status)}</span></div><div class="mute">${d.review?"Review by "+d.review:"No review date"}</div><button class="sm ghost" data-a="dedit" data-id="${d.id}">Open</button></div>`).join(""):`<div class="hint">Start with your next real choice, such as the vehicle, the study path or the geocell venture.</div>`;
+  return h;
+}
+
+function viewRunway(){
+  const r=S.runway,f=(k,l)=>`<div><label>${l}</label><input inputmode="decimal" name="${k}" value="${r[k]}"></div>`;
+  const rows=[["Income stops",0,false],["Income stops, ETFs sold",0,true],["Half income",.5,false],["Half income, ETFs sold",.5,true],["Current income",1,false]];
+  return `<h1>Runway</h1><p class="sub">How long you can afford to change direction. Values save as you type.</p>
+  <form id="rf" class="card"><div class="grid">${f("cash","Cash on hand ($)")}${f("etf","ETF value ($)")}${f("haircut","Market drop to assume (%)")}${f("spend","Monthly spending ($)")}${f("income","Monthly income ($)")}</div></form>
+  <h2>Scenarios</h2><div class="card tbl"><table><tbody>${rows.map(([l,m,e])=>{const v=runwayMonths(r,m,e);return `<tr><td>${l}</td><td class="${v<6?"warn":""}">${fm(v)}</td></tr>`}).join("")}</tbody></table></div>
+  <p class="mute">Under 6 months is flagged. Enter your own figures; nothing here leaves this device.</p>`;
+}
+
+function viewPeople(){
+  if(edit&&edit.k==="p"){const p=edit.o;return `<h1>${p.id?"Edit person":"New person"}</h1><form id="pf"><label>Name</label><input name="name" required value="${esc(p.name)}">
+  <label>Role (referee, sponsor, contact)</label><input name="role" value="${esc(p.role)}">
+  <div class="grid"><div><label>Last contact</label><input type="date" name="last" value="${esc(p.last)}"></div><div><label>Reach out every (days)</label><input name="every" inputmode="numeric" value="${esc(p.every||90)}"></div></div>
+  <label>Notes (what they have helped with)</label><textarea name="notes">${esc(p.notes)}</textarea>
+  <div class="row" style="margin-top:14px"><button>Save person</button><button type="button" class="ghost" data-a="cancel">Cancel</button>${p.id?`<span class="sp"></span><button type="button" class="ghost" data-a="pdel" data-id="${p.id}">Delete</button>`:""}</div></form>`}
+  let h=`<div class="row"><h1 class="sp">People</h1><button data-a="pnew">Add person</button></div><p class="sub">Referees, sponsors and contacts, and when you last spoke.</p>`;
+  h+=S.people.length?S.people.map(p=>`<div class="card"><div class="row"><b class="sp">${esc(p.name)}</b><span class="mute">${p.last?days(p.last)+" days ago":"no contact logged"}</span></div><div class="mute">${esc(p.role)}</div><button class="sm ghost" data-a="pedit" data-id="${p.id}">Open</button></div>`).join(""):`<div class="hint">Add the people who have backed you so far. Names and roles are enough to start.</div>`;
+  return h;
+}
+
+function viewData(){
+  return `<h1>Data</h1><p class="sub">Your records live in this browser only. Export regularly and keep copies on a drive.</p>
+  <div class="card"><div class="row"><button data-a="exp">Export backup (JSON)</button><button class="ghost" data-a="csv">Decisions as CSV</button></div></div>
+  <div class="card"><label for="imp">Restore from a backup file</label><input id="imp" type="file" accept=".json,application/json"></div>
+  <div class="card"><div class="row"><span class="sp mute">App version ${APP_VERSION}</span><button class="ghost" data-a="upd">Check for update</button></div></div>
+  <div class="card"><button class="ghost" data-a="wipe">Erase everything on this device</button></div>
+  <div class="hint">Phone and laptop keep separate copies, and updating the app never touches your data. To move data between them, export on one and restore on the other, via a USB drive, AirDrop or your own cloud storage.</div>`;
+}
+
+function draw(){
+  nav();
+  const v={today:viewToday,decisions:viewDecisions,runway:viewRunway,people:viewPeople,data:viewData}[tab]();
+  $("app").innerHTML=v;
+  const imp=$("imp");if(imp)imp.onchange=restore;
+  const tf=$("tf");if(tf)tf.onsubmit=e=>{e.preventDefault();const t=$("tt").value.trim();if(t){S.tasks.push({id:uid(),text:t,due:$("td").value,done:false});save();draw()}};
+  const df=$("df");if(df)df.onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(df));const d=edit.o;Object.assign(d,o);if(!d.id){d.id=uid();S.decisions.unshift(d)}save();edit=null;draw()};
+  const pf=$("pf");if(pf)pf.onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(pf));const p=edit.o;Object.assign(p,o);if(!p.id){p.id=uid();S.people.push(p)}save();edit=null;draw()};
+  const rf=$("rf");if(rf){rf.oninput=e=>{S.runway[e.target.name]=parseFloat(e.target.value)||0;save()};rf.onchange=()=>{const y=scrollY;draw();scrollTo(0,y)};rf.onsubmit=e=>e.preventDefault()}
+}
+
+function download(name,text,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;document.body.appendChild(a);a.click();a.remove()}
+function restore(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const o=JSON.parse(r.result);if(!o.decisions||!o.runway)throw 0;if(confirm("Replace the data on this device with this backup?")){S=Object.assign(def(),o);save();tab="today";draw()}}catch(x){alert("That file is not a Ledger backup.")}};r.readAsText(f)}
+
+$("app").onclick=e=>{
+  const b=e.target.closest("button[data-a]");if(!b)return;const a=b.dataset.a,id=b.dataset.id;
+  if(a==="tdone"){S.tasks=S.tasks.filter(x=>x.id!==id);save();draw()}
+  else if(a==="contacted"){const p=S.people.find(p=>p.id===id);if(p)p.last=today();save();draw()}
+  else if(a==="dnew"){edit={k:"d",o:{status:"open"}};draw()}
+  else if(a==="dedit"){tab="decisions";edit={k:"d",o:S.decisions.find(d=>d.id===id)};draw()}
+  else if(a==="ddel"){if(confirm("Delete this decision?")){S.decisions=S.decisions.filter(d=>d.id!==id);save();edit=null;draw()}}
+  else if(a==="pnew"){edit={k:"p",o:{every:90}};draw()}
+  else if(a==="pedit"){edit={k:"p",o:S.people.find(p=>p.id===id)};draw()}
+  else if(a==="pdel"){if(confirm("Delete this person?")){S.people=S.people.filter(p=>p.id!==id);save();edit=null;draw()}}
+  else if(a==="cancel"){edit=null;draw()}
+  else if(a==="exp")download("ledger-backup-"+today()+".json",JSON.stringify(S,null,2),"application/json");
+  else if(a==="csv"){const q=s=>'"'+String(s??"").replace(/"/g,'""')+'"';const H=["title","status","review","assumptions","alts","tripwire","outcome"];download("decisions-"+today()+".csv",[H.join(",")].concat(S.decisions.map(d=>H.map(k=>q(d[k])).join(","))).join("\n"),"text/csv")}
+  else if(a==="upd"){if(!navigator.serviceWorker){alert("Updates need the installed app or a web address.");return}navigator.serviceWorker.getRegistration().then(r=>{if(!r){alert("Not installed yet. Open the hosted web address first.");return}r.update().then(()=>alert("Checked. If a newer version exists it loads next time you open the app."))})}
+  else if(a==="wipe"){if(confirm("Erase all data on this device? Export first if unsure.")&&confirm("This cannot be undone. Erase now?")){S=def();save();tab="today";draw()}}
+};
+draw();
+if("serviceWorker" in navigator){const had=!!navigator.serviceWorker.controller;navigator.serviceWorker.register("sw.js").catch(()=>{});navigator.serviceWorker.addEventListener("controllerchange",()=>{if(had&&!edit)location.reload()})}
+</script>
+</body>
+</html>
